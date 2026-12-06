@@ -1,37 +1,39 @@
-"""Morning market news agent.
-Runs once, searches the web for market-moving news, sends a summary to Telegram.
-Secrets come from environment variables (set in Render), never from this file.
+"""Morning market news agent (free version).
+Uses Gemini + Google Search to find market-moving news, then sends a summary
+to Telegram. Secrets come from environment variables, never from this file.
 """
 import os
 import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import anthropic
 import requests
+from google import genai
+from google.genai import types
 
-MODEL = "claude-sonnet-5-5"
+MODEL = "gemini-2.5-flash"
 NY = ZoneInfo("America/New_York")
 
-ANTHROPIC_API_KEY = os.environ["ANTHROPIC_API_KEY"]
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 
 def is_send_time() -> bool:
-    """Render cron runs in UTC, so we schedule two UTC hours and only
-    continue when it is really 8 AM in New York (handles daylight saving)."""
+    """The schedule runs at two UTC hours; only continue when it is really
+    8 AM in New York (handles daylight saving). FORCE_RUN=1 skips the check."""
     if os.environ.get("FORCE_RUN") == "1":
         return True
     return datetime.now(NY).hour == 8
 
 
 def get_news_digest() -> str:
-    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+    client = genai.Client(api_key=GEMINI_API_KEY)
     today = datetime.now(NY).strftime("%A, %B %d, %Y")
 
     prompt = f"""Today is {today} (New York time). Search the web for the most important
-news from the last 24 hours that could move the US stock market today.
+news from the last 24 hours, including overnight Asia and Europe, that could move the
+US stock market today.
 
 Cover, if relevant: overnight futures and global markets, major economic data
 releases scheduled today, Federal Reserve and interest-rate news, big earnings
@@ -40,27 +42,22 @@ company or sector news.
 
 Format rules (plain text only, no markdown symbols like ** or #):
 - Start with one line: the overall tone (bullish, bearish, mixed) and why.
-- Then 5 to 8 short bullet lines starting with "-", most important first.
+- Then 5 to 8 short bullet lines starting with "-", most market-moving first.
 - Each bullet: what happened, and which part of the market it may affect.
 - End with a line listing key scheduled events/times today (ET).
 - Keep it under 3000 characters.
 - This is information only, not investment advice. Do not tell me to buy or sell."""
 
-    messages = [{"role": "user", "content": prompt}]
-    tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 6}]
-
-    # Web searches can pause long turns; keep going until Claude finishes.
-    for _ in range(5):
-        response = client.messages.create(
-            model=MODEL, max_tokens=2000, tools=tools, messages=messages
-        )
-        if response.stop_reason != "pause_turn":
-            break
-        messages.append({"role": "assistant", "content": response.content})
-
-    text = "".join(b.text for b in response.content if b.type == "text").strip()
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+        ),
+    )
+    text = (response.text or "").strip()
     if not text:
-        raise RuntimeError("Claude returned no text")
+        raise RuntimeError("Gemini returned no text")
     return f"Market news - {today}\n\n{text}"
 
 
@@ -84,7 +81,8 @@ def main() -> None:
         send_telegram(get_news_digest())
         print("Sent.")
     except Exception as e:
-        print(f"Error: {e}", file=sys.stderr)
+        # Print only the error type so no secret can end up in the logs.
+        print(f"Error: {type(e).__name__}", file=sys.stderr)
         try:
             send_telegram(f"Market news agent failed today: {type(e).__name__}")
         except Exception:

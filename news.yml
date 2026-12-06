@@ -1,0 +1,24 @@
+name: Morning market news
+
+on:
+  schedule:
+    # Runs weekdays at 12:05 and 13:05 UTC. The script only sends when it is
+    # 8 AM in New York, so this stays correct in summer and winter.
+    - cron: "5 12,13 * * 1-5"
+  workflow_dispatch:   # lets you press "Run workflow" to test
+
+jobs:
+  send-news:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python agent.py
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
