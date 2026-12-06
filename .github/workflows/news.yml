@@ -1,8 +1,8 @@
-name: Market watcher
+name: Market watcher (manual tests only)
 
+# The always-on server (worker.py) now does the real work.
+# This workflow is only for running a one-off test by hand.
 on:
-  schedule:
-    - cron: "7,37 * * * *"     # every 30 minutes, 24/7
   workflow_dispatch:
     inputs:
       mode:
@@ -12,11 +12,7 @@ on:
         options: [test, watch, us, london, asia]
 
 permissions:
-  contents: write              # lets the job save its small state.json memory file
-
-concurrency:
-  group: market-watcher        # never run two at once
-  cancel-in-progress: false
+  contents: read
 
 jobs:
   watch:
@@ -34,10 +30,4 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           FORCE_MODE: ${{ github.event.inputs.mode }}
-      - name: Save memory file
-        if: always()
-        run: |
-          git config user.name "market-agent"
-          git config user.email "market-agent@users.noreply.github.com"
-          [ -f state.json ] && git add state.json
-          git diff --cached --quiet || (git commit -m "Update state" && git pull --rebase -q && git push -q) || true
+          STATE_FILE: /tmp/state.json
