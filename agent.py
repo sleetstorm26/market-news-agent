@@ -81,10 +81,16 @@ def main() -> None:
         send_telegram(get_news_digest())
         print("Sent.")
     except Exception as e:
-        # Print only the error type so no secret can end up in the logs.
-        print(f"Error: {type(e).__name__}", file=sys.stderr)
+        # Print the error type, Google's status code and a short message.
+        # (Never print keys or tokens.)
+        detail = (
+            f"{type(e).__name__} code={getattr(e, 'code', '')} "
+            f"status={getattr(e, 'status', '')} "
+            f"{str(getattr(e, 'message', ''))[:250]}"
+        )
+        print(f"Error: {detail}", file=sys.stderr)
         try:
-            send_telegram(f"Market news agent failed today: {type(e).__name__}")
+            send_telegram(f"Market news agent failed today: {detail}")
         except Exception:
             pass
         sys.exit(1)
