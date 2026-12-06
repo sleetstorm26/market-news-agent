@@ -38,6 +38,7 @@ UPCOMING_MINUTES = 60       # pre-alert for scheduled high-impact events
 FRESH_MINUTES = 100         # how far back the watcher looks for new headlines
 CALENDAR_REFRESH_HOURS = 4  # re-download the calendar at most this often
 MAX_ALERTS_PER_RUN = 4
+AI_MIN_INTERVAL = 0         # seconds between news-analysis AI calls (worker sets this)
 
 # ---------------------------------------------------------------- sessions
 SESSIONS = {
@@ -548,7 +549,7 @@ def describe(e):
 
 
 # ---------------------------------------------------------------- briefings
-def session_window(key, now_utc):
+def session_window(key, now_utc, early=EARLY_START_MINUTES):
     s = SESSIONS[key]
     tz = ZoneInfo(s["tz"])
     local_now = now_utc.astimezone(tz)
@@ -556,7 +557,7 @@ def session_window(key, now_utc):
     if open_dt.weekday() >= 5:
         return None
     alert_dt = open_dt - timedelta(minutes=ALERT_MINUTES)
-    if alert_dt - timedelta(minutes=EARLY_START_MINUTES) <= local_now <= open_dt + timedelta(minutes=LATE_GRACE_MINUTES):
+    if alert_dt - timedelta(minutes=early) <= local_now <= open_dt + timedelta(minutes=LATE_GRACE_MINUTES):
         return alert_dt, open_dt
     return None
 
@@ -597,7 +598,7 @@ def run_briefing(key, open_dt, st, now_utc):
 
 
 # ------------------------------------------------------------------ watcher
-def run_watcher(st, now_utc, verbose=False):
+def run_watcher(st, now_utc, verbose=False, feeds=None):
     now_ny = now_utc.astimezone(NY)
     failed = False
 
@@ -621,7 +622,7 @@ def run_watcher(st, now_utc, verbose=False):
     fresh_all, candidates = [], []
     try:
         cutoff = now_utc - timedelta(minutes=FRESH_MINUTES)
-        for t, src, pub in collect_headlines(watch_feeds(), max_age_hours=3, limit=200):
+        for t, src, pub in collect_headlines(feeds or watch_feeds(), max_age_hours=3, limit=200):
             if h(t) in st["seen"]:
                 continue
             if pub is not None and pub < cutoff:
@@ -638,12 +639,29 @@ def run_watcher(st, now_utc, verbose=False):
     data = None
     ai_ok = True
     if upcoming or candidates:
-        try:
-            data, _ = generate_json(alerts_prompt(
-                [(dt, m, e) for dt, m, e, _ in upcoming], candidates, st["alerted"], now_ny))
-        except Exception as e:
-            ai_ok, failed = False, True
-            print(f"AI error: {describe(e)}", file=sys.stderr)
+        # Throttle: scheduled events always get analysed; news candidates wait if the AI
+        # was called very recently or told us to slow down (they are kept for the next check).
+        def _ts(key):
+            try:
+                return datetime.fromisoformat(st.get(key, ""))
+            except ValueError:
+                return None
+        blocked = _ts("ai_block_until")
+        last_ai = _ts("last_ai")
+        throttled = bool(blocked and now_utc < blocked) or bool(
+            last_ai and (now_utc - last_ai).total_seconds() < AI_MIN_INTERVAL)
+        if throttled and not upcoming:
+            ai_ok = False
+        else:
+            try:
+                st["last_ai"] = now_utc.isoformat()
+                data, _ = generate_json(alerts_prompt(
+                    [(dt, m, e) for dt, m, e, _ in upcoming], candidates, st["alerted"], now_ny))
+            except Exception as e:
+                ai_ok, failed = False, True
+                print(f"AI error: {describe(e)}", file=sys.stderr)
+                if getattr(e, "code", None) == 429:
+                    st["ai_block_until"] = (now_utc + timedelta(minutes=15)).isoformat()
     data = data or {}
 
     # scheduled alerts (sent even if the AI failed, just without analysis)
