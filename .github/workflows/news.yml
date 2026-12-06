@@ -1,15 +1,27 @@
-name: Morning market news
+name: Market watcher
 
 on:
   schedule:
-    # Runs weekdays at 12:05 and 13:05 UTC. The script only sends when it is
-    # 8 AM in New York, so this stays correct in summer and winter.
-    - cron: "5 12,13 * * 1-5"
-  workflow_dispatch:   # lets you press "Run workflow" to test
+    - cron: "7,37 * * * *"     # every 30 minutes, 24/7
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to run now"
+        type: choice
+        default: test
+        options: [test, watch, us, london, asia]
+
+permissions:
+  contents: write              # lets the job save its small state.json memory file
+
+concurrency:
+  group: market-watcher        # never run two at once
+  cancel-in-progress: false
 
 jobs:
-  send-news:
+  watch:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,4 +33,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+          FORCE_MODE: ${{ github.event.inputs.mode }}
+      - name: Save memory file
+        if: always()
+        run: |
+          git config user.name "market-agent"
+          git config user.email "market-agent@users.noreply.github.com"
+          [ -f state.json ] && git add state.json
+          git diff --cached --quiet || (git commit -m "Update state" && git pull --rebase -q && git push -q) || true
