@@ -366,7 +366,7 @@ Reply with JSON only, exactly this shape:
 {{"tone":"Bullish|Bearish|Mixed","tone_reason":"max 15 words","session_focus":"max 25 words",
  "news":[{{"impact":"high|medium|low","headline":"max 12 words","why":"max 18 words: why it has this impact level",
    "effect":"max 22 words: how it may move markets","stocks":"bullish|bearish|mixed|neutral",
-   "gold":"bullish|bearish|mixed|neutral","source":"one source"}}],
+   "gold":"bullish|bearish|mixed|neutral","source":"publication name, not a web address"}}],
  "calendar_notes":[{{"event":"name","time_et":"8:30 AM","above":"max 12 words: likely reaction if above forecast",
    "below":"max 12 words: likely reaction if below forecast"}}]}}
 
@@ -402,7 +402,7 @@ Reply with JSON only, exactly this shape:
    "where":"location or null","topic":"what it is about or null","why":"max 18 words: why it is high impact",
    "effect":"max 22 words: how it may move markets","stocks":"bullish|bearish|mixed|neutral",
    "gold":"bullish|bearish|mixed|neutral","dollar":"bullish|bearish|mixed|neutral",
-   "source":"one source","event_key":"short-slug"}}]}}
+   "source":"publication name, not a web address","event_key":"short-slug"}}]}}
 
 Rules:
 - "scheduled": one entry for every scheduled event listed above, using its [ref] number. Use topic/where ONLY
@@ -577,10 +577,14 @@ def run_briefing(key, open_dt, st, now_utc):
     except Exception as e:
         failed, cal_err = True, describe(e)
         print(f"Calendar error: {cal_err}", file=sys.stderr)
-    header, messages, news_err = None, [], None
+    header, messages, news_err, data = None, [], None, None
     try:
         data, rawtxt = generate_json(briefing_prompt(key, collect_headlines(session_feeds(key)), events, open_dt))
         header, messages = header_message(key, data, open_dt), briefing_messages(data, rawtxt)
+        for it in (data or {}).get("news", []):       # so the watcher won't alert the same story again
+            if str(it.get("impact", "")).lower() == "high" and it.get("headline"):
+                st["alerted"].append({"key": "brief-" + h(it["headline"]), "title": it["headline"],
+                                      "at": now_utc.isoformat()})
     except Exception as e:
         failed, news_err = True, describe(e)
         print(f"Briefing error: {news_err}", file=sys.stderr)
