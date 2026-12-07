@@ -684,6 +684,22 @@ def run_briefing(key, open_dt, st, now_utc):
 
 
 # ------------------------------------------------------------------ watcher
+def _words(t):
+    return {w for w in re.findall(r"[a-z0-9.%$]+", str(t).lower()) if len(w) > 2}
+
+
+def already_alerted(title, alerted):
+    """True if (almost) the same headline was already alerted in the last 24h."""
+    a = _words(title)
+    if not a:
+        return False
+    for x in alerted:
+        b = _words(x.get("title"))
+        if b and len(a & b) / len(a | b) >= 0.7:
+            return True
+    return False
+
+
 def run_watcher(st, now_utc, verbose=False, feeds=None):
     now_ny = now_utc.astimezone(NY)
     failed = False
@@ -779,7 +795,8 @@ def run_watcher(st, now_utc, verbose=False, feeds=None):
             proposed, dropped = review_alerts(proposed, candidates, st, now_utc)
         for b in proposed:
             ek = str(b.get("event_key") or b.get("title") or "")
-            if not b.get("title") or any(a.get("key") == ek for a in st["alerted"]):
+            if not b.get("title") or any(a.get("key") == ek for a in st["alerted"]) \
+                    or already_alerted(b.get("title"), st["alerted"]):
                 continue
             msg = alert_message("breaking", b.get("title"), b.get("when"), b.get("where"), b.get("topic"),
                                 b.get("why"), b.get("effect"), b, b.get("source"))
