@@ -12,7 +12,7 @@ on:
         description: "What to run now"
         type: choice
         default: test
-        options: [test, watch, us, london, asia]
+        options: [auto, test, watch, us, london, asia]
 
 permissions:
   contents: write              # lets the job save its small state.json memory file
