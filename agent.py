@@ -65,6 +65,10 @@ WATCH_SEARCHES = [
     "trading halt OR bank failure OR downgrade OR bankruptcy when:6h",
     "Nvidia OR Apple OR Microsoft OR Amazon OR Tesla OR Meta OR Google news when:6h",
     "ECB OR Bank of England OR Bank of Japan decision when:6h",
+    # Social-media posts by market movers (outlets headline them within minutes)
+    "Trump Truth Social post when:3h", "Trump posts on Truth Social tariffs OR Fed OR China when:3h",
+    "Powell OR Fed chair says OR warns when:3h", "Bessent OR Treasury Secretary says when:3h",
+    "Lagarde OR Ueda OR Bailey says when:3h",
 ]
 GOOGLE_NEWS = "https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q="
 STATIC_FEEDS = ["https://www.cnbc.com/id/100003114/device/rss/rss.html",
@@ -85,7 +89,7 @@ KEYWORDS = [
     "soar", "tumble", "selloff", "sell-off", "rally", "bank fail", "collapse", "bankrupt",
     "default", "downgrade", "earnings", "guidance", "merger", "acquire", "acquisition",
     "nvidia", "apple", "microsoft", "amazon", "alphabet", "google", "meta ", "tesla", "broadcom",
-    "cyberattack", "hack", "hacker", "outage", "bitcoin", "crypto", "election", "emergency", "breaking",
+    "truth social", "bessent", "lagarde", "ueda", "cyberattack", "hack", "hacker", "outage", "bitcoin", "crypto", "election", "emergency", "breaking",
 ]
 
 
@@ -412,8 +416,79 @@ Rules:
   actions, military/geopolitical escalation, market-structure stress (halts, bank failures, downgrades),
   mega-cap earnings/guidance/big M&A, or major cyber/crypto/disaster shocks. Merge duplicate stories into one.
   Most runs should return an empty list. Max {MAX_ALERTS_PER_RUN}.
+- SOCIAL POSTS AND STATEMENTS (Truth Social, X, remarks, interviews): alert ONLY if the post itself announces or
+  threatens a CONCRETE new market-relevant action: a tariff or trade measure, sanctions, a rate or policy
+  decision, a military move, a firing/appointment at a central bank or Treasury, a named company or sector
+  action, or a deal/ceasefire. It must name a target, number or date. Do NOT alert on opinions, praise,
+  insults, attacks on media or rivals, rally talk, reposts, vague hints, or repeats of known positions.
 - Use ONLY the information above. Never invent facts, times or places; use null when unknown.
 - Plain text, no markdown. Be brief. Sentiment is market sentiment, not advice."""
+
+
+def checker_prompt(proposed, candidates, recent):
+    pr = "\n".join(
+        f"[{i}] {b.get('title')} | when: {b.get('when')} | where: {b.get('where')} | topic: {b.get('topic')} | "
+        f"why: {b.get('why')} | effect: {b.get('effect')} | stocks: {b.get('stocks')} gold: {b.get('gold')} | "
+        f"source: {b.get('source')}" for i, b in enumerate(proposed))
+    ev = "\n".join(f"- {t} ({s})" for t, s, _ in candidates) or "(none)"
+    ra = "\n".join(f"- {a['title']}" for a in recent) or "(none)"
+    return f"""You are the SKEPTICAL CHECKER for a market-alert system. An analyst proposed the alerts below for
+a trader of Nasdaq/S&P futures and gold. Your job is to stop false alarms and invented details.
+
+PROPOSED ALERTS:
+{pr}
+
+EVIDENCE (the only headlines available):
+{ev}
+
+ALREADY ALERTED IN THE LAST 24H:
+{ra}
+
+For each alert decide:
+- keep=false if it is NOT truly high impact (would not move S&P/Nasdaq futures ~0.5%+, gold ~1%+, oil ~2%+, and
+  is not a leader/central-bank appearance, tariff/trade action, major escalation, market-structure stress or a
+  mega-cap shock), if it repeats an item already alerted without a material new development, or if it rests only
+  on an unverified rumour or a very weak source.
+- keep=false if the alert is based on a social post or statement that does not announce or threaten a concrete
+  new action (named tariff, sanction, policy/rate decision, military move, appointment, deal) with a target,
+  number or date. Opinions, praise, insults, vague hints and repeated positions are NOT high impact.
+- Otherwise keep=true. If "when", "where" or "topic" is NOT supported by the evidence, list it in "clear".
+- If the market effect or direction is clearly inconsistent with the evidence, give a corrected short "effect".
+
+Reply with JSON only:
+{{"reviews":[{{"index":0,"keep":true,"reason":"max 12 words","clear":["where"],"effect":null}}]}}
+Be strict but fair. Plain text, no markdown."""
+
+
+def review_alerts(proposed, candidates, st, now_utc):
+    """Second AI pass. Returns (kept, dropped). If the checker itself fails, nothing is dropped."""
+    try:
+        data, _ = generate_json(checker_prompt(proposed, candidates, st["alerted"]))
+        reviews = {}
+        for r in (data or {}).get("reviews", []):
+            try:
+                reviews[int(r.get("index"))] = r
+            except (TypeError, ValueError):
+                pass
+    except Exception as e:
+        print(f"Checker error (alerts sent unchecked): {describe(e)}", file=sys.stderr)
+        if getattr(e, "code", None) == 429:
+            st["ai_block_until"] = (now_utc + timedelta(minutes=15)).isoformat()
+        return proposed, []
+    kept, dropped = [], []
+    for i, b in enumerate(proposed):
+        r = reviews.get(i, {})
+        if r.get("keep") is False:
+            dropped.append((b, r.get("reason")))
+            print(f"Checker dropped: {b.get('title')} ({r.get('reason')})")
+            continue
+        for f in r.get("clear") or []:
+            if f in ("when", "where", "topic"):
+                b[f] = None
+        if r.get("effect"):
+            b["effect"] = r["effect"]
+        kept.append(b)
+    return kept, dropped
 
 
 # --------------------------------------------------------------- formatting
@@ -689,9 +764,13 @@ def run_watcher(st, now_utc, verbose=False, feeds=None):
         st["alerted"].append({"key": key, "title": title, "at": now_utc.isoformat()})
         sent_count += 1
 
-    # breaking alerts
+    # breaking alerts: analyst proposes, checker reviews, only the survivors are sent
+    dropped = []
     if ai_ok:
-        for b in (data.get("breaking") or [])[:MAX_ALERTS_PER_RUN]:
+        proposed = [b for b in (data.get("breaking") or [])[:MAX_ALERTS_PER_RUN] if b.get("title")]
+        if proposed:
+            proposed, dropped = review_alerts(proposed, candidates, st, now_utc)
+        for b in proposed:
             ek = str(b.get("event_key") or b.get("title") or "")
             if not b.get("title") or any(a.get("key") == ek for a in st["alerted"]):
                 continue
@@ -702,10 +781,11 @@ def run_watcher(st, now_utc, verbose=False, feeds=None):
             sent_count += 1
         for t, _, _ in fresh_all:      # only mark as seen when the AI really looked
             st["seen"][h(t)] = now_utc.isoformat()
-    print(f"Watcher: {len(fresh_all)} new headlines, {len(candidates)} checked, {sent_count} alerts sent.")
+    print(f"Watcher: {len(fresh_all)} new headlines, {len(candidates)} checked, {sent_count} alerts sent, "
+          f"{len(dropped)} removed by the checker.")
     if verbose and sent_count == 0:
         send_telegram(f"✅ Watcher ran: {len(fresh_all)} new headlines, {len(candidates)} checked, "
-                      f"no new high-impact alerts.")
+                      f"no new high-impact alerts. ({len(dropped)} removed by the checker.)")
     return failed
 
 
