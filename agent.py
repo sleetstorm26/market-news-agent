@@ -684,18 +684,32 @@ def run_briefing(key, open_dt, st, now_utc):
 
 
 # ------------------------------------------------------------------ watcher
+_STOP = {"the", "and", "for", "with", "from", "amid", "after", "over", "into", "that", "this", "its",
+         "has", "have", "will", "may", "says", "say", "new"}
+
+
 def _words(t):
-    return {w for w in re.findall(r"[a-z0-9.%$]+", str(t).lower()) if len(w) > 2}
+    out = set()
+    for w in re.findall(r"[a-z0-9.%$]+", str(t).lower()):
+        if len(w) <= 2 or w in _STOP:
+            continue
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]                       # rates -> rate, cuts -> cut, renews -> renew
+        out.add(w)
+    return out
 
 
 def already_alerted(title, alerted):
-    """True if (almost) the same headline was already alerted in the last 24h."""
+    """True if (almost) the same story was already alerted in the last 24h."""
     a = _words(title)
     if not a:
         return False
     for x in alerted:
         b = _words(x.get("title"))
-        if b and len(a & b) / len(a | b) >= 0.7:
+        if not b:
+            continue
+        inter = len(a & b)
+        if inter / len(a | b) >= 0.6 or (inter >= 4 and inter / min(len(a), len(b)) >= 0.8):
             return True
     return False
 
