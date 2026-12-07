@@ -33,7 +33,7 @@ MODELS = [m.strip() for m in os.environ.get(
 
 ALERT_MINUTES = 15          # briefing goes out this long before the open
 EARLY_START_MINUTES = 12    # ...but a run may send it up to this much earlier
-LATE_GRACE_MINUTES = 10     # ...or this much after the open (GitHub delays)
+LATE_GRACE_MINUTES = 60     # ...or this much after the open (GitHub's free scheduler can run an hour late)
 UPCOMING_MINUTES = 60       # pre-alert for scheduled high-impact events
 FRESH_MINUTES = 100         # how far back the watcher looks for new headlines
 CALENDAR_REFRESH_HOURS = 4  # re-download the calendar at most this often
@@ -549,7 +549,14 @@ def header_message(key, data, open_dt):
     local = open_dt.strftime("%I:%M %p").lstrip("0")
     ny = open_dt.astimezone(NY).strftime("%I:%M %p").lstrip("0")
     when = f"{local} {open_dt.tzname()}" + ("" if key == "us" else f" ({ny} ET)")
-    out = [f"{s['icon']} <b>{esc(s['name'])} OPEN IN 15 MIN</b>", f"🕘 Opens {esc(when)}"]
+    left = round((open_dt - datetime.now(timezone.utc)).total_seconds() / 60)
+    if left >= 2:
+        label = f"OPEN IN {left} MIN"
+    elif left >= -1:
+        label = "OPENING NOW"
+    else:
+        label = f"OPENED {-left} MIN AGO"
+    out = [f"{s['icon']} <b>{esc(s['name'])} {label}</b>", f"🕘 Opens {esc(when)}"]
     if data:
         tone = str(data.get("tone", "Mixed")).strip().title()
         icon = {"Bullish": "📈", "Bearish": "📉"}.get(tone, "↔️")
